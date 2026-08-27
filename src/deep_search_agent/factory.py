@@ -12,6 +12,10 @@ architecture on top of ``deepagents``:
 - **Shared scratchpad** = deepagents' filesystem (pluggable ``backend``),
   where every sub-agent writes ``/findings/<source-slug>.md`` files with
   provenance.
+- **Planning** = ``TodoListMiddleware``, re-attached to the orchestrator and to
+  every built-in sub-agent (``deepagents`` dropped it from its default stack in
+  0.7.0) so the ``write_todos`` tool the orchestrator prompt plans with exists;
+  opt out with ``enable_todo_planning=False``.
 - **Evaluator/critic loop** = ``DeepSearchRubricMiddleware`` (a thin subclass
   of deepagents' beta ``RubricMiddleware`` that grades the final answer in
   full), which grades the final answer against a rubric and re-runs the
@@ -25,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 from deepagents import create_deep_agent
 from deepagents.backends import StateBackend
+from langchain.agents.middleware import TodoListMiddleware
 
 from deep_search_agent.metrics import (
     _OrchestratorMetricsMiddleware,
@@ -40,6 +45,7 @@ from deep_search_agent.prompts import (
     ORCHESTRATOR_PROMPT_TEMPLATE,
     PERSPECTIVE_DECOMPOSE_HINT,
     PERSPECTIVE_STEP_BLOCK,
+    TODO_PLANNING_HINT,
 )
 from deep_search_agent.subagents import (
     FACT_CHECK_AGENT_NAME,
@@ -57,7 +63,7 @@ from deep_search_agent.tools.search import DEFAULT_SEARXNG_BASE_URL, SearchBudge
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    from deepagents.backends.protocol import BackendFactory, BackendProtocol
+    from deepagents.backends.protocol import BackendProtocol
     from deepagents.middleware.rubric import RubricEvaluation
     from langchain.agents.middleware.types import AgentMiddleware
     from langchain_core.language_models import BaseChatModel
@@ -82,6 +88,27 @@ def _validate_positive_number(name: str, value: float) -> None:
         raise ValueError(msg)
 
 
+def _needs_todo_middleware(
+    *, enabled: bool, existing: Sequence[AgentMiddleware]
+) -> bool:
+    """Whether our own ``TodoListMiddleware`` still has to be injected.
+
+    ``deepagents`` merges caller-supplied middleware into its stack by
+    ``.name``, so two entries whose names differ — ours and a caller's
+    ``TodoListMiddleware`` subclass — would both survive and bind ``write_todos``
+    twice. Matching on the class instead of the name catches subclasses too.
+
+    Args:
+        enabled: Value of ``enable_todo_planning``.
+        existing: Caller-supplied middleware for the stack being built.
+
+    Returns:
+        ``True`` when planning is enabled and ``existing`` carries no
+        ``TodoListMiddleware`` of its own.
+    """
+    return enabled and not any(isinstance(mw, TodoListMiddleware) for mw in existing)
+
+
 def create_deep_search_agent(
     *,
     model: str | BaseChatModel,
@@ -99,6 +126,7 @@ def create_deep_search_agent(
     js_render_timeout: float = 30.0,
     search_tools: Sequence[BaseTool] | None = None,
     enable_perspectives: bool = True,
+    enable_todo_planning: bool = True,
     rubric: str | None = None,
     auto_rubric: bool = True,
     on_evaluation: Callable[[RubricEvaluation], None] | None = None,
@@ -106,7 +134,7 @@ def create_deep_search_agent(
     middleware: Sequence[AgentMiddleware] = (),
     subagents_middleware: Sequence[AgentMiddleware] = (),
     subagents: Sequence[Any] | None = None,
-    backend: BackendProtocol | BackendFactory | None = None,
+    backend: BackendProtocol | None = None,
     metrics: SessionMetrics | None = None,
     **create_deep_agent_kwargs: Any,
 ) -> CompiledStateGraph:
@@ -182,6 +210,18 @@ def create_deep_search_agent(
             list of sub-questions. Set to ``False`` for simple queries where a
             single-axis decomposition is sufficient, to skip the extra
             delegation cycle and its token cost.
+        enable_todo_planning: When ``True`` (default), a
+            :class:`~langchain.agents.middleware.TodoListMiddleware` is attached
+            to the orchestrator and to every built-in sub-agent, restoring the
+            ``write_todos`` planning tool. ``deepagents`` dropped it from its
+            default stack in 0.7.0, but the orchestrator prompt is built around
+            it: it tracks the sub-questions the research is decomposed into and
+            the refinement work added in later cycles. Set to ``False`` to adopt
+            ``deepagents``' leaner stack — the planning tool and its prompt
+            disappear (roughly 1.5k tokens per agent), and the orchestrator is
+            instructed to decompose without it. A ``TodoListMiddleware`` supplied
+            by the caller through ``middleware`` or ``subagents_middleware``
+            always wins, and is never duplicated.
         rubric: Custom grading rubric (newline-delimited checklist).
             Defaults to :data:`~deep_search_agent.prompts.DEEP_SEARCH_RUBRIC`.
         auto_rubric: When ``True`` (default), the rubric is auto-injected
@@ -213,7 +253,8 @@ def create_deep_search_agent(
             a sub-agent flow back to the orchestrator on the same virtual
             filesystem. When omitted, a single :class:`~deepagents.backends.StateBackend`
             instance is created and shared; when provided, that exact instance
-            is propagated to ``create_deep_agent``.
+            is propagated to ``create_deep_agent``. Must be a backend instance:
+            ``deepagents`` 0.7 removed support for backend factory callables.
         metrics: Optional :class:`~deep_search_agent.metrics.SessionMetrics`
             collector. When provided, observation-only middleware are injected
             into the orchestrator and each built-in sub-agent to record, over the
@@ -284,8 +325,15 @@ def create_deep_search_agent(
     # When metrics are collected, each built-in sub-agent also carries its own
     # metrics middleware (added after the caller's ``subagents_middleware``) so
     # invocations, timings, and tool calls are attributed to the right agent.
+    # ``TodoListMiddleware`` goes first, where ``deepagents`` used to place it in
+    # its own base stack, so the caller's middleware still runs after it.
     def _subagent_middleware(name: str) -> Sequence[AgentMiddleware]:
-        base = list(subagents_middleware)
+        base: list[AgentMiddleware] = []
+        if _needs_todo_middleware(
+            enabled=enable_todo_planning, existing=subagents_middleware
+        ):
+            base.append(TodoListMiddleware())
+        base.extend(subagents_middleware)
         if metrics is not None:
             base.append(_SubagentMetricsMiddleware(metrics, name))
         return base
@@ -342,6 +390,11 @@ def create_deep_search_agent(
         # start before any other middleware runs. It never returns a jump_to,
         # so it does not interfere with the rubric loop's cycle boundaries.
         agent_middleware.append(_OrchestratorMetricsMiddleware(metrics))
+    # Restores the ``write_todos`` tool the orchestrator prompt plans with;
+    # ``deepagents`` stopped shipping it by default in 0.7.0. Safe after the
+    # metrics middleware: it contributes no before_agent hook of its own.
+    if _needs_todo_middleware(enabled=enable_todo_planning, existing=middleware):
+        agent_middleware.append(TodoListMiddleware())
     if auto_rubric:
         # Must precede RubricMiddleware so the rubric is in state when the
         # grading loop initializes.
@@ -373,6 +426,7 @@ def create_deep_search_agent(
             perspective_decompose_hint=(
                 PERSPECTIVE_DECOMPOSE_HINT if enable_perspectives else ""
             ),
+            todo_planning_hint=TODO_PLANNING_HINT if enable_todo_planning else "",
         )
 
     return create_deep_agent(

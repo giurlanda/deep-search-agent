@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-08-27
+
+### Added
+
+- `create_deep_search_agent(enable_todo_planning=...)` (default `True`). It
+  attaches a `TodoListMiddleware` to the orchestrator and to every built-in
+  sub-agent, restoring the `write_todos` planning tool that `deepagents`
+  dropped from its default stack in 0.7.0. Set it to `False` to adopt
+  `deepagents`' leaner stack: the tool and its prompt (~1.5k tokens per agent)
+  disappear, and the orchestrator prompt is rendered without any mention of it.
+  A `TodoListMiddleware` supplied through `middleware` or
+  `subagents_middleware` always wins and is never duplicated ([#30]).
+- `TODO_PLANNING_HINT`, the prompt fragment spliced into the orchestrator's
+  DECOMPOSE step when todo planning is enabled.
+
+### Changed
+
+- Raised the `deepagents` floor to `>=0.7.8,<1.0`, and the `langchain` /
+  `langchain-core` floors to `>=1.3.15` / `>=1.6.0` to match what `deepagents`
+  0.7.8 requires ([#30]).
+- The orchestrator prompt no longer hardcodes `write_todos`: the planning tool
+  is named only when `enable_todo_planning` is on, and the remaining steps use
+  tool-neutral wording ("sub-question" instead of "todo").
+
+### Removed
+
+- `backend` no longer accepts a backend factory callable, only a
+  `BackendProtocol` instance — `deepagents` 0.7 removed `BackendFactory`.
+- `deepagents`' `BASE_AGENT_PROMPT` ("You are a deep agent...") and the
+  built-in filesystem/task tool-usage prose are no longer appended to the
+  orchestrator's system prompt, following `deepagents` 0.7's lean prompts. The
+  library's own orchestrator and sub-agent prompts are self-contained.
+
 ## [0.4.1] - 2026-07-22
 
 ### Added
@@ -309,7 +342,9 @@ Initial release.
 [#22]: https://github.com/giurlanda/deep-search-agent/issues/22
 [#23]: https://github.com/giurlanda/deep-search-agent/issues/23
 [#25]: https://github.com/giurlanda/deep-search-agent/issues/25
-[Unreleased]: https://github.com/giurlanda/deep-search-agent/compare/v0.4.1...HEAD
+[#30]: https://github.com/giurlanda/deep-search-agent/issues/30
+[Unreleased]: https://github.com/giurlanda/deep-search-agent/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/giurlanda/deep-search-agent/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/giurlanda/deep-search-agent/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/giurlanda/deep-search-agent/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/giurlanda/deep-search-agent/compare/v0.3.1...v0.3.2

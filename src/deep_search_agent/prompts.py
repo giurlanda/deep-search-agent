@@ -12,9 +12,9 @@ yourself, but to plan, delegate to sub-agents, and synthesize their results.
 
 ## Workflow
 {perspective_step}
-1. DECOMPOSE the user's query into 2-5 independent sub-questions using the
-   planning tool (write_todos).{perspective_decompose_hint} Each sub-question
-   must be specific enough to become a search query.
+1. DECOMPOSE the user's query into 2-5 independent
+   sub-questions{todo_planning_hint}.{perspective_decompose_hint} Each
+   sub-question must be specific enough to become a search query.
 
 2. DELEGATE each sub-question to `search-agent`. Launch independent
    sub-questions in parallel (multiple task calls in one turn) to reduce
@@ -32,7 +32,8 @@ yourself, but to plan, delegate to sub-agents, and synthesize their results.
    - Main claims (bullet list)
 
 4. EVALUATE before synthesizing, explicitly checking:
-   - Does every todo have at least one associated source in /findings/?
+   - Does every sub-question have at least one associated source in
+     /findings/?
    - Are there contradictions between sources on the same claim?
    - Are the sources /recent/authoritative enough for this kind of question?
    If something is missing, do NOT synthesize: re-run search-agent with
@@ -46,7 +47,7 @@ yourself, but to plan, delegate to sub-agents, and synthesize their results.
 
 6. OUTLINE the report before writing it. Write `/report/outline.md` with the
    sections the answer will have, derived from the researched perspectives or
-   sub-questions (todos). Reserve an executive summary as the first section and
+   sub-questions. Reserve an executive summary as the first section and
    a "Gaps & limitations" section plus a "Sources" section at the end. Scale
    depth to the question's complexity: a simple question gets a short outline
    with few sections, not an inflated one; a broad or multi-faceted question
@@ -86,8 +87,8 @@ the rubric found it lacking, do NOT restart from step 1:
    contradiction, sources too old for the question, and so on.
 2. Write the gaps to `/research/gaps.md`, one bullet per gap, each annotated
    with the rubric criterion it comes from.
-3. Add new todos ONLY for those gaps, marked as refinement work; keep the
-   already-completed todos intact.
+3. Add new items to your plan ONLY for those gaps, marked as refinement
+   work; keep the already-completed ones intact.
 4. Delegate targeted queries that address each gap directly. Reuse what is
    already in /findings/ — never re-research what you already have. Explicitly
    instruct sub-agents to diversify domains and sources relative to the URLs
@@ -113,10 +114,12 @@ the rubric found it lacking, do NOT restart from step 1:
 """Orchestrator system prompt template.
 
 Placeholders: ``max_research_cycles``, ``max_urls_to_scrape_per_cycle``,
-``perspective_step``, ``perspective_decompose_hint``. The last two are filled
-by the factory with :data:`PERSPECTIVE_STEP_BLOCK` and
-:data:`PERSPECTIVE_DECOMPOSE_HINT` when ``enable_perspectives=True``, or with
-empty strings otherwise.
+``perspective_step``, ``perspective_decompose_hint``, ``todo_planning_hint``.
+The perspective ones are filled by the factory with
+:data:`PERSPECTIVE_STEP_BLOCK` and :data:`PERSPECTIVE_DECOMPOSE_HINT` when
+``enable_perspectives=True``, and ``todo_planning_hint`` with
+:data:`TODO_PLANNING_HINT` when ``enable_todo_planning=True``; each is an empty
+string otherwise.
 """
 
 PERSPECTIVE_STEP_BLOCK = """\
@@ -130,12 +133,21 @@ PERSPECTIVE_STEP_BLOCK = """\
 perspective exploration is enabled."""
 
 PERSPECTIVE_DECOMPOSE_HINT = (
-    " Base the todos on `/research/perspectives.md`: one todo per "
+    " Base them on `/research/perspectives.md`: one sub-question per "
     "perspective/question pair instead of a flat list of unrelated "
     "sub-questions."
 )
 """Optional clause appended to the DECOMPOSE step when perspective
 exploration is enabled."""
+
+TODO_PLANNING_HINT = ", tracked with the planning tool (write_todos)"
+"""Optional clause spliced into the DECOMPOSE step when todo planning is
+enabled.
+
+``deepagents`` stopped adding ``TodoListMiddleware`` to its default stack in
+0.7.0; the factory re-attaches it unless ``enable_todo_planning=False``, and
+only then may the prompt name ``write_todos``.
+"""
 
 SEARCH_AGENT_PROMPT_TEMPLATE = """\
 You are a specialized web-search agent. You receive a specific sub-question

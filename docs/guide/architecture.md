@@ -13,7 +13,12 @@ evaluator loop** pattern on top of
    `enable_perspectives=False`.
 1. The **orchestrator** (the main deep agent) receives the user query and
    decomposes it into sub-questions with `write_todos` — one per
-   perspective/question pair when step 0 ran, otherwise a flat list.
+   perspective/question pair when step 0 ran, otherwise a flat list. deepagents
+   0.7 removed `TodoListMiddleware` (and with it `write_todos`) from its default
+   stack; this library re-attaches it to the orchestrator and to every built-in
+   sub-agent, so planning keeps working. Pass `enable_todo_planning=False` to
+   take deepagents' leaner stack instead — the tool and its ~1.5k-token prompt
+   go away, and the orchestrator is told to decompose without them.
 2. It **delegates** each sub-question to a specialized sub-agent, which runs in
    an **isolated context**.
 3. Sub-agents write sourced findings to the shared virtual filesystem as
