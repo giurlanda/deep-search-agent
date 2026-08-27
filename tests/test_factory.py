@@ -6,6 +6,7 @@ from collections.abc import Iterator
 
 import pytest
 from deepagents import RubricMiddleware
+from langchain.agents.middleware import TodoListMiddleware
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 
@@ -50,6 +51,17 @@ def captured(monkeypatch):
 
     monkeypatch.setattr(factory_module, "create_deep_agent", fake_create_deep_agent)
     return calls
+
+
+def only(middleware, cls):
+    """Return the single middleware of type `cls` in `middleware`.
+
+    Lookups go by type rather than by index so a new entry in the stack (e.g.
+    `TodoListMiddleware`) doesn't silently shift every positional assertion.
+    """
+    matches = [mw for mw in middleware if isinstance(mw, cls)]
+    assert len(matches) == 1, f"expected exactly one {cls.__name__}, got {len(matches)}"
+    return matches[0]
 
 
 def test_builds_four_builtin_subagents_by_default(captured):
@@ -105,13 +117,14 @@ def test_rubric_middleware_configured_with_cycles(captured):
     create_deep_search_agent(model=make_fake_model(), max_research_cycles=5)
 
     middleware = captured["middleware"]
-    assert isinstance(middleware[0], DefaultRubricMiddleware)
-    assert middleware[0].rubric == DEEP_SEARCH_RUBRIC
-    rubric_mw = middleware[1]
+    default_mw = only(middleware, DefaultRubricMiddleware)
+    assert default_mw.rubric == DEEP_SEARCH_RUBRIC
     # DeepSearchRubricMiddleware (our untruncated-grader subclass), not the
     # bare deepagents RubricMiddleware (issue #22).
-    assert isinstance(rubric_mw, DeepSearchRubricMiddleware)
+    rubric_mw = only(middleware, DeepSearchRubricMiddleware)
     assert rubric_mw.max_iterations == 5
+    # The rubric must be in state before the grading loop initializes.
+    assert middleware.index(default_mw) < middleware.index(rubric_mw)
 
 
 def test_on_evaluation_forwarded_to_rubric_middleware(captured):
@@ -120,21 +133,24 @@ def test_on_evaluation_forwarded_to_rubric_middleware(captured):
 
     create_deep_search_agent(model=make_fake_model(), on_evaluation=callback)
 
-    rubric_mw = captured["middleware"][1]
-    assert isinstance(rubric_mw, DeepSearchRubricMiddleware)
+    rubric_mw = only(captured["middleware"], DeepSearchRubricMiddleware)
     assert rubric_mw._on_evaluation is callback
 
 
 def test_on_evaluation_defaults_to_none(captured):
     create_deep_search_agent(model=make_fake_model())
 
-    assert captured["middleware"][1]._on_evaluation is None
+    assert (
+        only(captured["middleware"], DeepSearchRubricMiddleware)._on_evaluation is None
+    )
 
 
 def test_custom_rubric_is_injected(captured):
     create_deep_search_agent(model=make_fake_model(), rubric="- my criterion")
 
-    assert captured["middleware"][0].rubric == "- my criterion"
+    assert (
+        only(captured["middleware"], DefaultRubricMiddleware).rubric == "- my criterion"
+    )
 
 
 def test_auto_rubric_disabled_skips_injection(captured):
@@ -163,7 +179,10 @@ def test_subagents_middleware_injected_into_builtin_subagents(captured):
     create_deep_search_agent(model=make_fake_model(), subagents_middleware=[sentinel])
 
     for agent in captured["subagents"]:
-        assert agent["middleware"] == [sentinel]
+        # TodoListMiddleware leads, where deepagents used to place it in its own
+        # base stack, so the caller's middleware still runs after it.
+        assert agent["middleware"][1:] == [sentinel]
+        assert isinstance(agent["middleware"][0], TodoListMiddleware)
 
 
 def test_subagents_middleware_not_injected_into_user_subagents(captured):
@@ -188,11 +207,48 @@ def test_subagents_middleware_not_injected_into_user_subagents(captured):
     assert "middleware" not in user_agent
 
 
-def test_no_subagents_middleware_by_default(captured):
+def test_todo_middleware_is_the_only_subagent_middleware_by_default(captured):
     create_deep_search_agent(model=make_fake_model())
 
     for agent in captured["subagents"]:
+        assert len(agent["middleware"]) == 1
+        assert isinstance(agent["middleware"][0], TodoListMiddleware)
+
+
+def test_todo_middleware_on_orchestrator_by_default(captured):
+    create_deep_search_agent(model=make_fake_model())
+
+    only(captured["middleware"], TodoListMiddleware)
+    assert "write_todos" in captured["system_prompt"]
+
+
+def test_enable_todo_planning_false_drops_todo_middleware(captured):
+    create_deep_search_agent(model=make_fake_model(), enable_todo_planning=False)
+
+    assert not any(isinstance(mw, TodoListMiddleware) for mw in captured["middleware"])
+    for agent in captured["subagents"]:
         assert "middleware" not in agent
+    # The prompt must not advertise a planning tool the agent no longer has.
+    assert "write_todos" not in captured["system_prompt"]
+
+
+def test_caller_todo_middleware_is_not_duplicated(captured):
+    class Sentinel(TodoListMiddleware):
+        pass
+
+    orchestrator_todo = Sentinel()
+    subagent_todo = Sentinel()
+    create_deep_search_agent(
+        model=make_fake_model(),
+        middleware=[orchestrator_todo],
+        subagents_middleware=[subagent_todo],
+    )
+
+    # deepagents merges caller middleware by `.name`, so a subclass would not
+    # displace ours: injecting both would bind `write_todos` twice.
+    assert only(captured["middleware"], TodoListMiddleware) is orchestrator_todo
+    for agent in captured["subagents"]:
+        assert agent["middleware"] == [subagent_todo]
 
 
 def test_budgets_are_embedded_in_prompts(captured):
@@ -548,7 +604,8 @@ def test_metrics_middleware_appended_after_user_subagents_middleware(captured):
 
     for agent in captured["subagents"]:
         mws = agent["middleware"]
-        assert mws[0] is sentinel
+        assert isinstance(mws[0], TodoListMiddleware)
+        assert mws[1] is sentinel
         assert isinstance(mws[-1], _SubagentMetricsMiddleware)
 
 
@@ -575,3 +632,28 @@ def test_end_to_end_graph_compiles():
 
     assert hasattr(agent, "invoke")
     assert hasattr(agent, "stream")
+
+
+def orchestrator_tool_names(agent) -> set[str]:
+    """Tool names actually bound on the compiled orchestrator graph."""
+    return set(agent.nodes["tools"].bound._tools_by_name)
+
+
+def test_write_todos_reaches_the_compiled_orchestrator():
+    """The planning tool must survive the real deepagents wiring.
+
+    deepagents dropped `TodoListMiddleware` from its default stack in 0.7.0,
+    so `write_todos` now exists only because the factory re-attaches it — a
+    spec-level assertion would not catch it going missing again upstream.
+    """
+    agent = create_deep_search_agent(model=make_fake_model())
+
+    assert "write_todos" in orchestrator_tool_names(agent)
+
+
+def test_write_todos_absent_when_todo_planning_disabled():
+    agent = create_deep_search_agent(
+        model=make_fake_model(), enable_todo_planning=False
+    )
+
+    assert "write_todos" not in orchestrator_tool_names(agent)

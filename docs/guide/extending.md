@@ -54,6 +54,29 @@ agent = create_deep_search_agent(
 )
 ```
 
+`backend` must be a backend *instance*: deepagents 0.7 removed support for the
+backend factory callables earlier versions accepted.
+
+## Turning off todo planning
+
+The orchestrator plans with `write_todos`, which deepagents dropped from its
+default middleware stack in 0.7. The factory re-attaches `TodoListMiddleware`
+to the orchestrator and to each built-in sub-agent so planning keeps working.
+
+Pass `enable_todo_planning=False` to take deepagents' leaner stack instead. The
+`write_todos` tool and its planning prompt (roughly 1.5k tokens per agent) go
+away, and the orchestrator prompt is rendered without any mention of the tool:
+
+```python
+agent = create_deep_search_agent(
+    model="anthropic:claude-sonnet-4-6",
+    enable_todo_planning=False,
+)
+```
+
+Supplying your own `TodoListMiddleware` through `middleware` or
+`subagents_middleware` also works — yours is used, and no second one is added.
+
 ## Restricting SearxNG engines
 
 ```python

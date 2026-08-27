@@ -35,6 +35,7 @@ from deep_search_agent.prompts import (
     ORCHESTRATOR_PROMPT_TEMPLATE,
     PERSPECTIVE_AGENT_PROMPT,
     SEARCH_AGENT_PROMPT_TEMPLATE,
+    TODO_PLANNING_HINT,
 )
 from deep_search_agent.tools import (
     SearchBudget,
@@ -49,6 +50,7 @@ __all__ = [
     "ORCHESTRATOR_PROMPT_TEMPLATE",
     "PERSPECTIVE_AGENT_PROMPT",
     "SEARCH_AGENT_PROMPT_TEMPLATE",
+    "TODO_PLANNING_HINT",
     "CycleMetrics",
     "DeepSearchRubricMiddleware",
     "DefaultRubricMiddleware",
@@ -61,4 +63,4 @@ __all__ = [
     "create_searxng_search_tool",
 ]
 
-__version__ = "0.4.1"
+__version__ = "0.5.0"
